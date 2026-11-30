@@ -55,6 +55,11 @@ pre { white-space: pre-wrap; font-size: 12px; color: var(--muted); margin: 6px 0
 .qty { display: flex; align-items: center; gap: 6px; }
 .qty button { width: 30px; padding: 4px 0; }
 
+.setline { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); }
+.setline .sym { height: 28px; width: auto; max-width: 56px; object-fit: contain; flex: none;
+  background: #f2f2f2; border-radius: 6px; padding: 3px; }
+.setline .sym.mtg { background: #f2f2f2; }
+
 .total { display: flex; gap: 8px; }
 .total > div { flex: 1; background: var(--panel); border-radius: 12px; padding: 10px 12px; }
 .total small { display: block; color: var(--muted); }

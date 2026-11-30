@@ -68,10 +68,16 @@ function pkNormalize(d, lang) {
     priceFoil: num(cm['trend-holo']) ?? num(cm['avg-holo']),
     cmId: cm.idProduct || null,
     rarity: d.rarity || '',
+    setSymbol: d.set?.symbol ? d.set.symbol + '.png' : null,
+    year: d.year || null,
   };
 }
+const setYearCache = {};
+const pkSetYear = (lang, setId) => (setYearCache[setId] ??= getJSON(`${TCG(lang)}/sets/${encodeURIComponent(setId)}`)
+  .then((s) => (s.releaseDate || '').slice(0, 4) || null).catch(() => null));
 async function pkDetail(id, lang) {
   const d = await getJSON(`${TCG(lang)}/cards/${encodeURIComponent(id)}`);
+  d.year = await pkSetYear(lang, d.set?.id || setIdOf(id));
   if (!d.image && lang !== 'en') { // viele ältere deutsche Karten haben kein Bild -> englisches Bild nehmen
     const en = await getJSON(`${TCG('en')}/cards/${encodeURIComponent(id)}`).catch(() => null);
     if (en?.image) d.image = en.image;
@@ -224,6 +230,8 @@ function mtgNormalize(c) {
     price: num(c.prices?.eur), priceFoil: num(c.prices?.eur_foil),
     cmId: c.cardmarket_id || null,
     rarity: c.rarity || '',
+    setSymbol: `https://svgs.scryfall.io/sets/${c.set}.svg`,
+    year: (c.released_at || '').slice(0, 4) || null,
   };
 }
 const mtgDetail = async (id) => mtgNormalize(await sf(`/cards/${encodeURIComponent(id)}`));
@@ -409,16 +417,20 @@ async function manualSearch(q) {
 
 // ---------- Trefferliste ----------
 let lastCands = [];
+// Set-Symbol + Set-Name + Jahr, damit man das Set auf der Karte wiedererkennt
+const setLine = (c) => `<div class="setline">${c.setSymbol ? `<img class="sym${c.game === 'mtg' ? ' mtg' : ''}" src="${esc(c.setSymbol)}" alt="" onerror="this.remove()">` : ''}<span>${esc(c.setName)}${c.year ? ` (${esc(c.year)})` : ''}</span></div>`;
+const thumb = (c) => (c.image ? `<a href="${esc(c.imageHi || c.image)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(c.image)}" alt=""></a>` : '<div class="noimg"></div>');
 function showCandidates(cands, emptyMsg) {
   lastCands = cands;
   setStatus(cands.length ? `${cands.length} Treffer – richtige Karte antippen:` : emptyMsg);
   const foilLabel = state.game === 'mtg' ? 'Foil' : 'Holo';
   $('#results').innerHTML = cands.map((c, i) => `
     <div class="card">
-      ${c.image ? `<img loading="lazy" src="${esc(c.image)}" alt="">` : '<div class="noimg"></div>'}
+      ${thumb(c)}
       <div class="info">
         <div class="name">${esc(c.name)}</div>
-        <div class="meta">${esc(c.setName)} · #${esc(c.number)} ${c.rarity ? '· ' + esc(c.rarity) : ''}</div>
+        ${setLine(c)}
+        <div class="meta">#${esc(c.number)} ${c.rarity ? '· ' + esc(c.rarity) : ''}</div>
         <div><span class="price">${fmt(c.price)}</span>${c.priceFoil ? ` <span class="meta">· ${foilLabel} ${fmt(c.priceFoil)}</span>` : ''}</div>
         <div class="actions">
           <button class="primary" data-add="${i}">+ Normal</button>
@@ -467,10 +479,11 @@ function renderCollection() {
     const delta = d && Math.abs(d) >= 0.01 ? ` <span class="${d > 0 ? 'up' : 'down'}">${d > 0 ? '+' : ''}${fmt(d)}</span>` : '';
     return `
     <div class="card">
-      ${x.image ? `<a href="${esc(x.imageHi || x.image)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(x.image)}" alt=""></a>` : '<div class="noimg"></div>'}
+      ${thumb(x)}
       <div class="info">
         <div class="name">${esc(x.name)}${x.foil ? `<span class="chip">${x.game === 'mtg' ? 'Foil' : 'Holo'}</span>` : ''}</div>
-        <div class="meta">${x.game === 'mtg' ? 'Magic' : 'Pokémon'} · ${esc(x.setName)} · #${esc(x.number)}</div>
+        ${setLine(x)}
+        <div class="meta">${x.game === 'mtg' ? 'Magic' : 'Pokémon'} · #${esc(x.number)}</div>
         <div><span class="price">${fmt(p)}</span>${delta}${x.qty > 1 ? ` <span class="meta">· gesamt ${fmt((p || 0) * x.qty)}</span>` : ''}</div>
         <div class="actions">
           <span class="qty"><button class="btn" data-qty="-1" data-uid="${x.uid}">−</button>${x.qty}<button class="btn" data-qty="1" data-uid="${x.uid}">+</button></span>
@@ -505,7 +518,7 @@ async function refreshPrices() {
     setStatus(`Aktualisiere ${i + 1}/${items.length}…`, '#collStatus');
     try {
       const n = it.game === 'mtg' ? await mtgDetail(it.apiId) : await pkDetail(it.apiId, it.lang || 'de');
-      Object.assign(it, { price: n.price, priceFoil: n.priceFoil, cmId: n.cmId || it.cmId, image: n.image || it.image, imageHi: n.imageHi || it.imageHi, updated: Date.now() });
+      Object.assign(it, { price: n.price, priceFoil: n.priceFoil, cmId: n.cmId || it.cmId, image: n.image || it.image, imageHi: n.imageHi || it.imageHi, setSymbol: n.setSymbol || it.setSymbol, year: n.year || it.year, updated: Date.now() });
       ok++;
     } catch { fail++; }
   }
