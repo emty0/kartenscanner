@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#14161c">
+  <title>Kartenscanner</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="seg" id="gameSeg">
+      <button data-game="pokemon" class="on">Pokémon</button>
+      <button data-game="mtg">Magic</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- SCAN -->
+    <section id="view-scan" class="view on">
+      <div class="cam">
+        <video id="video" playsinline muted autoplay></video>
+        <div class="frame" id="frame"><span>Karte in den Rahmen</span></div>
+        <button id="torchBtn" class="torch" hidden title="Licht">💡</button>
+      </div>
+      <div class="row">
+        <button id="scanBtn" class="primary big">Scannen</button>
+        <label class="btn">Foto<input id="fileIn" type="file" accept="image/*" capture="environment" hidden></label>
+      </div>
+      <form id="searchForm" class="row">
+        <input id="q" type="search" placeholder="z.B. Glurak 4/102" autocomplete="off">
+        <button class="btn">Suchen</button>
+      </form>
+      <p id="status" class="status"></p>
+      <details id="ocrBox" hidden><summary>Erkannter Text</summary><pre id="ocrText"></pre></details>
+      <div id="results" class="list"></div>
+    </section>
+
+    <!-- COLLECTION -->
+    <section id="view-coll" class="view">
+      <div class="total">
+        <div><small>Gesamtwert</small><strong id="totalVal">0,00 €</strong></div>
+        <div><small>Karten</small><strong id="totalCnt">0</strong></div>
+      </div>
+      <div class="row">
+        <select id="filterGame">
+          <option value="all">Alle</option>
+          <option value="pokemon">Pokémon</option>
+          <option value="mtg">Magic</option>
+        </select>
+        <select id="sortBy">
+          <option value="value">Wert ↓</option>
+          <option value="new">Neueste</option>
+          <option value="name">Name</option>
+        </select>
+        <button id="refreshBtn" class="btn">Preise ↻</button>
+      </div>
+      <input id="collQ" type="search" placeholder="In Sammlung suchen…">
+      <p id="collStatus" class="status"></p>
+      <div id="coll" class="list"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section id="view-set" class="view">
+      <h2>Einstellungen</h2>
+      <label class="field">Sprache Pokémon-Karten
+        <select id="pkLang">
+          <option value="de">Deutsch</option>
+          <option value="en">Englisch</option>
+        </select>
+      </label>
+      <label class="field">Cardmarket-Seite
+        <select id="cmLang">
+          <option value="de">Deutsch</option>
+          <option value="en">Englisch</option>
+        </select>
+      </label>
+      <h2>Daten</h2>
+      <p class="hint">Sammlung liegt nur auf diesem Gerät. Ab und zu Backup machen.</p>
+      <div class="col">
+        <button id="csvBtn" class="btn">CSV exportieren (Excel)</button>
+        <button id="backupBtn" class="btn">Backup speichern (JSON)</button>
+        <label class="btn">Backup laden<input id="restoreIn" type="file" accept="application/json,.json" hidden></label>
+      </div>
+      <h2>Info</h2>
+      <p class="hint">Preise: Cardmarket-Trendpreis über Scryfall (Magic) und TCGdex (Pokémon), täglich aktualisiert. Keine Werbung, kein Konto.</p>
+    </section>
+  </main>
+
+  <nav>
+    <button data-view="scan" class="on">📷<span>Scannen</span></button>
+    <button data-view="coll">🗂️<span>Sammlung</span></button>
+    <button data-view="set">⚙️<span>Optionen</span></button>
+  </nav>
+</body>
+</html>
