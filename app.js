@@ -70,23 +70,100 @@ function pkNormalize(d, lang) {
     rarity: d.rarity || '',
   };
 }
-const pkDetail = async (id, lang) => pkNormalize(await getJSON(`${TCG(lang)}/cards/${encodeURIComponent(id)}`), lang);
+async function pkDetail(id, lang) {
+  const d = await getJSON(`${TCG(lang)}/cards/${encodeURIComponent(id)}`);
+  if (!d.image && lang !== 'en') { // viele ältere deutsche Karten haben kein Bild -> englisches Bild nehmen
+    const en = await getJSON(`${TCG('en')}/cards/${encodeURIComponent(id)}`).catch(() => null);
+    if (en?.image) d.image = en.image;
+    if (!d.pricing?.cardmarket && en?.pricing?.cardmarket) d.pricing = en.pricing;
+  }
+  return pkNormalize(d, lang);
+}
+// TCG Pocket (Handy-Spiel) hat keine echten Karten -> ausblenden
+const isPocket = (c) => /^(A\d+[a-z]?|B\d+[a-z]?|P-[AB])-/.test(c.id) || /\/tcgp\//.test(c.image || '');
 
-async function pkSearch({ names, number }) {
+// ---------- Bildvergleich ----------
+// Kleines, helligkeits-normalisiertes Farbbild vom Artwork-Bereich. Ähnliche Karten = kleiner Abstand.
+const ART_BOX = [0.11, 0.48, 0.09, 0.91]; // y0, y1, x0, x1 (relativ zur Karte)
+function imgFeature(src, box = ART_BOX) {
+  const [y0, y1, x0, x1] = box, W = 16, H = 10;
+  const mid = document.createElement('canvas'); mid.width = W * 4; mid.height = H * 4;
+  const gm = mid.getContext('2d'); gm.imageSmoothingQuality = 'high';
+  gm.drawImage(src, src.width * x0, src.height * y0, src.width * (x1 - x0), src.height * (y1 - y0), 0, 0, mid.width, mid.height);
+  const c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(mid, 0, 0, W, H);
+  const d = g.getImageData(0, 0, W, H).data, n = W * H, f = new Float32Array(n * 3);
+  for (let ch = 0; ch < 3; ch++) {
+    let mean = 0, sq = 0;
+    for (let i = 0; i < n; i++) mean += d[i * 4 + ch];
+    mean /= n;
+    for (let i = 0; i < n; i++) sq += (d[i * 4 + ch] - mean) ** 2;
+    const std = Math.sqrt(sq / n) || 1;
+    for (let i = 0; i < n; i++) f[ch * n + i] = (d[i * 4 + ch] - mean) / std;
+  }
+  return f;
+}
+const imgDist = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
+
+async function pool(items, n, fn, onProgress) {
+  let next = 0, done = 0;
+  const out = new Array(items.length);
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, async () => {
+    while (next < items.length) {
+      const k = next++;
+      try { out[k] = await fn(items[k]); } catch { out[k] = null; }
+      onProgress?.(++done);
+    }
+  }));
+  return out;
+}
+
+const featCache = new Map();
+async function rankByImage(briefs, scan, lang) {
+  // Karte liegt selten exakt im Rahmen -> Scan in mehreren Verschiebungen/Größen vergleichen, bester Wert zählt
+  const [y0, y1, x0, x1] = ART_BOX, cy = (y0 + y1) / 2, cx = (x0 + x1) / 2, hh = (y1 - y0) / 2, hw = (x1 - x0) / 2;
+  const targets = [];
+  for (const s of [0.9, 1, 1.1]) for (const dy of [-0.04, 0, 0.04]) for (const dx of [-0.04, 0, 0.04]) {
+    targets.push(imgFeature(scan, [cy + dy - hh * s, cy + dy + hh * s, cx + dx - hw * s, cx + dx + hw * s]));
+  }
+  const best = (f) => Math.min(...targets.map((t) => imgDist(t, f)));
+  const scored = await pool(briefs, 8, async (b) => {
+    let base = b.image;
+    if (!base && lang !== 'en') base = (await getJSON(`${TCG('en')}/cards/${encodeURIComponent(b.id)}`).catch(() => null))?.image;
+    if (!base) return { b, d: Infinity };
+    let f = featCache.get(base);
+    if (!f) {
+      const bmp = await createImageBitmap(await (await fetch(base + '/low.webp')).blob());
+      f = imgFeature(bmp); featCache.set(base, f);
+    }
+    return { b, d: best(f) };
+  }, (done) => setStatus(`Vergleiche Bilder ${done}/${briefs.length}…`));
+  return scored.filter(Boolean).sort((x, y) => x.d - y.d).map((x) => x.b);
+}
+
+async function pkSearch({ names, number, scan }) {
   const lang = state.settings.pkLang;
   let briefs = [];
-  for (const n of names) {
-    const r = await getJSON(`${TCG(lang)}/cards?name=like:${encodeURIComponent(n)}`).catch(() => []);
+  // OCR hängt oft Müll an ("Frizelblizun", "Pikachuw") -> auch gekürzte Varianten probieren
+  const variants = [];
+  for (const n of names) for (const v of [n, n.slice(0, -1), n.slice(0, -2), n.slice(0, Math.max(5, n.length - 3))]) {
+    if (v.length >= 4 && !variants.includes(v)) variants.push(v);
+  }
+  let tries = 0;
+  for (const n of variants) {
+    if (++tries > 8) break;
+    const r = (await getJSON(`${TCG(lang)}/cards?name=like:${encodeURIComponent(n)}`).catch(() => [])).filter((c) => !isPocket(c));
     if (!r.length) continue;
     if (number) {
       const hit = r.filter((c) => sameNum(c.localId, number.num));
       if (hit.length) { briefs = hit; break; }
     }
     if (!briefs.length) briefs = r;
+    if (!number) break;
   }
   if (!briefs.length && number) {
     const r = await getJSON(`${TCG(lang)}/cards?localId=${encodeURIComponent(number.num)}`).catch(() => []);
-    briefs = r.filter((c) => sameNum(c.localId, number.num));
+    briefs = r.filter((c) => sameNum(c.localId, number.num) && !isPocket(c));
   }
   if (number?.total && briefs.length > 1) {
     const counts = await pkSetCounts(lang).catch(() => ({}));
@@ -94,8 +171,13 @@ async function pkSearch({ names, number }) {
     const hit = briefs.filter((c) => counts[setIdOf(c.id)] === tot);
     if (hit.length) briefs = hit;
   }
-  // neueste zuerst (grob: Liste kommt meist alt -> neu)
-  briefs = briefs.slice(-12).reverse();
+  if (scan && briefs.length > 1) {
+    briefs = await rankByImage(briefs.slice(-300), scan, lang);
+    briefs = briefs.slice(0, 12);
+  } else {
+    // neueste zuerst (grob: Liste kommt meist alt -> neu)
+    briefs = briefs.slice(-12).reverse();
+  }
   return Promise.all(briefs.map((b) => pkDetail(b.id, lang).catch(() => null))).then((a) => a.filter(Boolean));
 }
 
@@ -113,7 +195,10 @@ function pkNumber(text) {
   if (m) return { num: m[1], total: m[2] };
   // OCR liest "/" oft als "7." oder ":" (z.B. "006 7.165")
   const f = t.match(/\b(\d{3})\s*(?:7?[.,:]|\s7\s)\s*(\d{2,3})\b/);
-  return f ? { num: f[1], total: f[2] } : null;
+  if (f) return { num: f[1], total: f[2] };
+  // Promokarten ohne Schrägstrich, z.B. "DP16", "SWSH123", "SM210", "XY95", "BW45", "HGSS18"
+  const p = t.toUpperCase().match(/\b(DP|SWSH|SM|XY|BW|HGSS|NP)\s?0*(\d{1,3})\b/);
+  return p ? { num: p[1] + p[2], total: null, promo: true } : null;
 }
 
 // ---------- Magic (Scryfall) ----------
@@ -191,7 +276,7 @@ function mtgNameLine(text) {
 
 // ---------- Kamera + OCR ----------
 const video = $('#video');
-let stream = null, track = null, torchOn = false, worker = null, busy = false;
+let stream = null, track = null, torchOn = false, worker = null, busy = false, lastScan = null;
 
 async function startCamera() {
   if (stream || !navigator.mediaDevices?.getUserMedia) return;
@@ -233,7 +318,7 @@ function grabFrame() {
 
 function region(src, y0, y1, x0, x1) {
   const sw = src.width * (x1 - x0), sh = src.height * (y1 - y0);
-  const k = Math.min(3, 1600 / sw);
+  const k = Math.min(4, 1600 / sw);
   const c = document.createElement('canvas');
   c.width = Math.round(sw * k); c.height = Math.round(sh * k);
   const g = c.getContext('2d');
@@ -252,20 +337,21 @@ async function ocr(canvas) {
 }
 
 const REGIONS = {
-  pokemon: { name: [0.02, 0.13, 0.04, 0.80], bottom: [0.86, 0.99, 0, 1], bottom2: [0.925, 0.995, 0, 0.42] },
+  pokemon: { name: [0, 0.17, 0, 0.82], bottom: [0.86, 0.99, 0, 1], extra: [[0.925, 0.995, 0, 0.42], [0.925, 0.995, 0.58, 1]] },
   mtg: { name: [0.03, 0.11, 0.04, 0.78], bottom: [0.88, 0.99, 0, 0.62] },
 };
 
 async function scanCanvas(src) {
   if (busy) return;
   busy = true; $('#scanBtn').disabled = true;
+  lastScan = src;
   $('#results').innerHTML = '';
   try {
     const R = REGIONS[state.game];
     const tName = await ocr(region(src, ...R.name));
     setStatus('Lese Kartennummer…');
     let tBottom = await ocr(region(src, ...R.bottom));
-    if (R.bottom2) tBottom += '\n' + await ocr(region(src, ...R.bottom2));
+    for (const r of R.extra || []) tBottom += '\n' + await ocr(region(src, ...r));
     $('#ocrBox').hidden = false;
     $('#ocrText').textContent = `Oben:\n${tName.trim()}\n\nUnten:\n${tBottom.trim()}`;
     setStatus('Suche Karte…');
@@ -273,8 +359,17 @@ async function scanCanvas(src) {
     let cands, guess;
     if (state.game === 'pokemon') {
       const names = pkNames(tName), number = pkNumber(tBottom);
-      guess = [names[0], number && `${number.num}/${number.total}`].filter(Boolean).join(' ');
-      cands = await pkSearch({ names, number });
+      guess = [names[0], number && (number.total ? `${number.num}/${number.total}` : number.num)].filter(Boolean).join(' ');
+      cands = await pkSearch({ names, number, scan: src });
+      // Nichts gefunden? Namen nochmal in anderen Ausschnitten lesen (Karte lag schief im Rahmen)
+      for (const alt of [[0.02, 0.12, 0.04, 0.70], [0.04, 0.20, 0.06, 0.75]]) {
+        if (cands.length) break;
+        setStatus('Lese Namen erneut…');
+        const n2 = pkNames(await ocr(region(src, ...alt)));
+        if (!n2.length) continue;
+        guess = [n2[0], number && (number.total ? `${number.num}/${number.total}` : number.num)].filter(Boolean).join(' ');
+        cands = await pkSearch({ names: n2, number, scan: src });
+      }
     } else {
       const nameLine = mtgNameLine(tName), b = mtgParseBottom(tBottom);
       guess = nameLine;
@@ -300,7 +395,7 @@ async function manualSearch(q) {
     if (state.game === 'pokemon') {
       const number = pkNumber(q) || ((m) => (m ? { num: m[1], total: null } : null))(q.match(/\b(\d{1,3})\b/));
       const rest = q.replace(/[A-Z]{0,3}\d{1,3}\s*\/\s*[A-Z]{0,3}\d{1,3}/i, '').replace(/\b\d{1,3}\b/, '').trim();
-      cands = await pkSearch({ names: rest ? [rest] : [], number });
+      cands = await pkSearch({ names: rest ? [rest] : [], number, scan: lastScan });
     } else {
       const m = q.match(/^([a-z0-9]{3,5})\s+(\d+[a-z★]?)$/i);
       cands = m ? await mtgSearch({ setCode: m[1], number: m[2], nameLine: null }) : [];
@@ -463,6 +558,7 @@ document.querySelectorAll('nav button').forEach((b) => (b.onclick = () => setVie
 
 document.querySelectorAll('#gameSeg button').forEach((b) => (b.onclick = () => {
   state.game = b.dataset.game;
+  lastScan = null;
   document.querySelectorAll('#gameSeg button').forEach((x) => x.classList.toggle('on', x === b));
   $('#results').innerHTML = ''; setStatus(''); $('#ocrBox').hidden = true;
 }));
